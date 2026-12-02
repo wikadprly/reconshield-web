@@ -5,9 +5,9 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 const PERIODS: Record<string, { label: string; hours: number | null }> = {
-  "24h": { label: "24 jam terakhir", hours: 24 },
-  "7d": { label: "7 hari terakhir", hours: 24 * 7 },
-  "30d": { label: "30 hari terakhir", hours: 24 * 30 },
+  "24h": { label: "24 jam data terbaru", hours: 24 },
+  "7d": { label: "7 hari data terbaru", hours: 24 * 7 },
+  "30d": { label: "30 hari data terbaru", hours: 24 * 30 },
   all: { label: "Seluruh data", hours: null },
 };
 
@@ -46,11 +46,14 @@ export async function GET(request: Request) {
       periodLabel: period.label,
     });
 
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
     return new Response(new Uint8Array(pdf), {
       headers: {
         "Content-Type": "application/pdf",
-        "Content-Disposition": `attachment; filename="laporan-insiden-reconshield-${key}-${new Date().toISOString().slice(0, 10)}.pdf"`,
-        "Cache-Control": "no-store",
+        "Content-Disposition": `attachment; filename="laporan-insiden-reconshield-${key}-${stamp}.pdf"`,
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+        Pragma: "no-cache",
+        Expires: "0",
       },
     });
   } catch (error) {

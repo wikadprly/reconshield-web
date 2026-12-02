@@ -15,6 +15,7 @@ export interface ReportInput {
 }
 
 const PAGE_MARGIN = 40;
+const contentWidth = (doc: PDFKit.PDFDocument) => doc.page.width - PAGE_MARGIN * 2;
 const COLORS = {
   navy: "#1F3A5F",
   muted: "#6B7F96",
@@ -38,13 +39,30 @@ function timestamp(date: Date): string {
   });
 }
 
+function shortTimestamp(date: Date): string {
+  return date
+    .toLocaleString("id-ID", {
+      day: "2-digit",
+      month: "short",
+      year: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    })
+    .replace(",", "");
+}
+
 function truncate(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
 function heading(doc: PDFKit.PDFDocument, text: string) {
-  doc.moveDown(0.8);
-  doc.font("Helvetica-Bold").fontSize(11).fillColor(COLORS.navy).text(text);
+  const top = doc.y + 14;
+  doc
+    .font("Helvetica-Bold")
+    .fontSize(11)
+    .fillColor(COLORS.navy)
+    .text(text, PAGE_MARGIN, top, { width: contentWidth(doc) });
   doc
     .moveDown(0.25)
     .strokeColor(COLORS.border)
@@ -67,6 +85,7 @@ function keyValues(doc: PDFKit.PDFDocument, rows: Array<[string, string]>) {
     doc.fillColor(COLORS.muted);
     doc.moveDown(0.15);
   }
+  doc.x = PAGE_MARGIN;
 }
 
 interface Column {
@@ -124,6 +143,7 @@ function table(doc: PDFKit.PDFDocument, columns: Column[], rows: string[][]) {
   if (rows.length === 0) {
     doc.font("Helvetica-Oblique").fillColor(COLORS.muted).text("Tidak ada data pada periode ini.");
   }
+  doc.x = PAGE_MARGIN;
 }
 
 /**
@@ -132,7 +152,12 @@ function table(doc: PDFKit.PDFDocument, columns: Column[], rows: string[][]) {
  */
 export function buildIncidentReportPdf(input: ReportInput): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: "A4", margin: PAGE_MARGIN, info: { Title: "Laporan Insiden ReconShield" } });
+    const doc = new PDFDocument({
+      size: "A4",
+      margin: PAGE_MARGIN,
+      bufferPages: true,
+      info: { Title: "Laporan Insiden ReconShield" },
+    });
     const chunks: Buffer[] = [];
     doc.on("data", (chunk: Buffer) => chunks.push(chunk));
     doc.on("end", () => resolve(Buffer.concat(chunks)));
@@ -140,15 +165,19 @@ export function buildIncidentReportPdf(input: ReportInput): Promise<Buffer> {
 
     const { overview, policy, detections, tarpit, periodLabel, generatedAt } = input;
     const reconnaissance = detections.filter((row) => row.classification === "Reconnaissance").length;
+    const tarpitAction = detections.filter((row) => row.action === "TARPIT").length;
+    const review = detections.filter((row) => row.status === "Review").length;
 
     // --- Letterhead -------------------------------------------------------
-    doc.font("Helvetica-Bold").fontSize(16).fillColor(COLORS.navy).text("ReconShield");
+    doc.font("Helvetica-Bold").fontSize(16).fillColor(COLORS.navy)
+      .text("ReconShield", PAGE_MARGIN, doc.y, { width: contentWidth(doc) });
     doc.font("Helvetica").fontSize(9).fillColor(COLORS.muted)
-      .text("Penerapan Algoritme Random Forest dan Dynamic Tarpit dalam Mitigasi Serangan Reconnaissance");
+      .text("Penerapan Algoritme Random Forest dan Dynamic Tarpit dalam Mitigasi Serangan Reconnaissance", PAGE_MARGIN, doc.y, { width: contentWidth(doc) });
     doc.moveDown(0.6);
-    doc.font("Helvetica-Bold").fontSize(12).fillColor(COLORS.navy).text("Laporan Insiden Keamanan Jaringan");
+    doc.font("Helvetica-Bold").fontSize(12).fillColor(COLORS.navy)
+      .text("Laporan Insiden Keamanan Jaringan", PAGE_MARGIN, doc.y, { width: contentWidth(doc) });
     doc.font("Helvetica").fontSize(8.5).fillColor(COLORS.muted)
-      .text(`Periode: ${periodLabel} · Dibuat: ${timestamp(generatedAt)}`);
+      .text(`Periode: ${periodLabel} · Dibuat: ${timestamp(generatedAt)}`, PAGE_MARGIN, doc.y, { width: contentWidth(doc) });
     doc.moveDown(0.5);
     doc.strokeColor(COLORS.border).lineWidth(1).moveTo(PAGE_MARGIN, doc.y).lineTo(doc.page.width - PAGE_MARGIN, doc.y).stroke();
 
@@ -161,6 +190,8 @@ export function buildIncidentReportPdf(input: ReportInput): Promise<Buffer> {
       ["Sumber data", overview.totals.scoped ? "sampel (database tidak tersedia)" : "database"],
       ["Deteksi pada periode", num(detections.length)],
       ["Reconnaissance pada periode", num(reconnaissance)],
+      ["Ditindaklanjuti tarpit", num(tarpitAction)],
+      ["Masih menunggu tinjauan", num(review)],
     ]);
 
     // --- Kebijakan --------------------------------------------------------
@@ -194,7 +225,7 @@ export function buildIncidentReportPdf(input: ReportInput): Promise<Buffer> {
       ],
       detections.map((row) => [
         row.id,
-        new Date(row.timestamp).toLocaleString("id-ID", { dateStyle: "short", timeStyle: "short", hour12: false }),
+        shortTimestamp(new Date(row.timestamp)),
         row.sourceIp,
         `${row.destinationIp}:${row.destinationPort}`,
         labelClassification(row.classification),
@@ -205,7 +236,7 @@ export function buildIncidentReportPdf(input: ReportInput): Promise<Buffer> {
     );
 
     // --- Tarpit -----------------------------------------------------------
-    heading(doc, "4. Entri Dynamic Tarpit");
+    heading(doc, "4. Entri Dynamic Tarpit Aktif");
     table(
       doc,
       [
@@ -218,9 +249,9 @@ export function buildIncidentReportPdf(input: ReportInput): Promise<Buffer> {
       ],
       tarpit.map((row) => [
         row.ip,
-        new Date(row.detectedAt).toLocaleString("id-ID", { dateStyle: "short", timeStyle: "short", hour12: false }),
+        shortTimestamp(new Date(row.detectedAt)),
         row.duration,
-        row.expiresAt ? new Date(row.expiresAt).toLocaleString("id-ID", { dateStyle: "short", timeStyle: "short", hour12: false }) : "—",
+        row.expiresAt ? shortTimestamp(new Date(row.expiresAt)) : "—",
         labelStatus(row.status),
         row.addressList,
       ]),
@@ -232,8 +263,30 @@ export function buildIncidentReportPdf(input: ReportInput): Promise<Buffer> {
       "Laporan ini dihasilkan otomatis dari database ReconShield. Angka ringkasan berasal dari agregat database; " +
         "daftar insiden dan tarpit dibatasi pada data yang dimuat saat laporan dibuat. Laporan tidak memuat klaim " +
         "tindakan router di luar status yang tercatat di database.",
-      { align: "left" },
+      PAGE_MARGIN,
+      doc.y,
+      { width: contentWidth(doc), align: "left" },
     );
+
+    const range = doc.bufferedPageRange();
+    for (let index = range.start; index < range.start + range.count; index += 1) {
+      doc.switchToPage(index);
+      const footerY = doc.page.height - 28;
+      const bottomMargin = doc.page.margins.bottom;
+      doc.page.margins.bottom = 0;
+      doc.font("Helvetica").fontSize(7).fillColor(COLORS.muted).text(
+        `ReconShield · Laporan Insiden · ${shortTimestamp(generatedAt)}`,
+        PAGE_MARGIN,
+        footerY,
+        { width: contentWidth(doc), lineBreak: false },
+      );
+      doc.text(`Halaman ${index - range.start + 1} dari ${range.count}`, PAGE_MARGIN, footerY, {
+        width: contentWidth(doc),
+        align: "right",
+        lineBreak: false,
+      });
+      doc.page.margins.bottom = bottomMargin;
+    }
 
     doc.end();
   });
