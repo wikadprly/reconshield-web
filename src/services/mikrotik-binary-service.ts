@@ -4,15 +4,16 @@ import { env } from "@/lib/env";
 import type { RouterResource } from "@/types/security";
 
 /**
- * RouterOS binary API (port 8728) client. The lab runs RouterOS 6.48.6, where
- * REST is limited, so the binary API is the reliable transport. Read-only in
- * this phase: no address-list or firewall writes happen here.
+ * RouterOS binary API (port 8728) client. The lab runs RouterOS 6.48.6, which
+ * has no HTTP REST API; the binary API is the transport for both reads and
+ * address-list writes.
  */
 export function isMikrotikBinaryConfigured(): boolean {
   return Boolean(env.mikrotikApiUrl());
 }
 
 interface AddressListEntry {
+  ".id"?: string;
   address?: string;
   list?: string;
   timeout?: string;
@@ -45,11 +46,12 @@ async function withConnection<T>(work: (conn: RouterOsConnection) => Promise<T>)
 
   // Loaded lazily so a build without router access does not pull it in.
   const { RouterOSAPI } = await import("node-routeros");
+  const parsedPort = Number(env.mikrotikApiPort() ?? 8728);
   const conn = new RouterOSAPI({
     host: parseHost(host),
     user: env.mikrotikUsername() || "admin",
     password: env.mikrotikPassword() || "",
-    port: 8728,
+    port: Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 8728,
     timeout: 5000,
   }) as unknown as RouterOsConnection;
 
@@ -79,6 +81,56 @@ export async function listTarpitAddressListBinary(addressList: string): Promise<
   return (result as AddressListEntry[])
     .map((entry) => entry.address)
     .filter((address): address is string => Boolean(address));
+}
+
+/**
+ * Add one address-list entry over the RouterOS binary API. This is the write
+ * transport for RouterOS 6.48.6, where the HTTP REST API is unavailable.
+ * Existing entries are left untouched so a re-apply never resets the timeout.
+ */
+export async function addTarpitAddressBinary(
+  addressList: string,
+  ip: string,
+  options: { timeoutMinutes?: number; comment: string },
+): Promise<void> {
+  await withConnection(async (conn) => {
+    const existing = (await conn.write([
+      "/ip/firewall/address-list/print",
+      `?list=${addressList}`,
+      `?address=${ip}`,
+    ])) as AddressListEntry[];
+    if (existing.length > 0) return;
+
+    const words = [
+      "/ip/firewall/address-list/add",
+      `=list=${addressList}`,
+      `=address=${ip}`,
+      `=comment=${options.comment.slice(0, 255)}`,
+    ];
+    if (options.timeoutMinutes && options.timeoutMinutes > 0) {
+      words.push(`=timeout=${options.timeoutMinutes}m`);
+    }
+    await conn.write(words);
+  });
+}
+
+/** Remove every matching address-list row through the binary API. */
+export async function removeTarpitAddressBinary(addressList: string, ip: string): Promise<boolean> {
+  return withConnection(async (conn) => {
+    const existing = (await conn.write([
+      "/ip/firewall/address-list/print",
+      `?list=${addressList}`,
+      `?address=${ip}`,
+    ])) as AddressListEntry[];
+
+    let removed = false;
+    for (const entry of existing) {
+      if (!entry[".id"]) continue;
+      await conn.write(["/ip/firewall/address-list/remove", `=.id=${entry[".id"]}`]);
+      removed = true;
+    }
+    return removed;
+  });
 }
 
 function toMegabytes(raw: string | undefined): number {

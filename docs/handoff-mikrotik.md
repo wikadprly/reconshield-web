@@ -37,9 +37,9 @@ Bagian yang **sudah diambil selektif** ke `gabungan-main-mikrotik`:
 |---|---|---|
 | Baca address-list (biner) | `mikrotik-binary-service.ts::listTarpitAddressListBinary` | Ya |
 | Baca `/system/resource` | `mikrotik-binary-service.ts::getSystemResourceBinary` | Ya |
-| Baca address-list (REST) | `mikrotik-service.ts::listTarpitAddressList` | Ya |
-| Tambah IP ke tarpit (REST) | `mikrotik-service.ts::addTarpitAddress` | Ya + gerbang |
-| Hapus IP dari tarpit (REST) | `mikrotik-service.ts::removeTarpitAddress` | Ya + gerbang |
+| Baca address-list | `mikrotik-binary-service.ts::listTarpitAddressListBinary` | Ya |
+| Tambah IP ke tarpit (API biner 8728) | `mikrotik-binary-service.ts::addTarpitAddressBinary` | Ya + gerbang |
+| Hapus IP dari tarpit (API biner 8728) | `mikrotik-binary-service.ts::removeTarpitAddressBinary` | Ya + gerbang |
 | Terapkan tarpit untuk insiden (guardrail → router → DB + audit) | `security-service.ts::applyTarpitForDetection`, `POST /api/tarpit` | Ya + gerbang |
 | Approve di Pusat Persetujuan (mengeksekusi tarpit) | `PATCH /api/approvals/{id}` | Ya + gerbang |
 | Release (hapus address-list + status DB + audit) | `DELETE /api/tarpit/{ip}` | Ya + gerbang |

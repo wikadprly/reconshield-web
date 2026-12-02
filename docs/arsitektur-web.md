@@ -23,7 +23,7 @@ MikroTik (NetFlow)  →  reconshield-ml (RF + responder)  →  MySQL  →  recon
 | Butir proposal (§6.2) | Wujud di web | Status |
 |---|---|---|
 | 6. Keputusan otomatis → mitigasi | `reconshield-ml/pipeline/responder.py`: Automatic → tarpit, Manual → approval; web `tarpit-worker.ts` legacy off by default | Kode selesai (uji lab menyusul) |
-| 7–8. Generate aturan Dynamic Tarpit + RouterOS REST | `mikrotik-service.ts` (add/remove address-list) + guardrail `tarpit-guard.ts` + rate-limit `rate-limit.ts`, gerbang `RECONSHIELD_ENABLE_ROUTER_WRITES` | Kode selesai, uji perangkat belum |
+| 7–8. Generate aturan Dynamic Tarpit + RouterOS API | `mikrotik-service.ts` + `mikrotik-binary-service.ts` (add/remove address-list port 8728) + guardrail `tarpit-guard.ts` + rate-limit `rate-limit.ts`, gerbang `RECONSHIELD_ENABLE_ROUTER_WRITES` | Kode selesai, uji perangkat belum |
 | 9. Catat log insiden ke database | `detections`, `evidence`, `audit_entries` | Selesai |
 | 10. Web dashboard monitoring | `/dashboard`, `/threat-logs`, `/active-tarpit`, `/approvals`, `/ml-performance`, `/settings` | Selesai (polling 5–10 dtk, B2) |
 | 11. Visualisasi log intervensi & alert | tabel insiden, audit, notifikasi topbar (dari DB) | Selesai |
@@ -111,7 +111,7 @@ contoh untuk data demo.
 |---|---|---|
 | Baca address-list | API biner 8728 (`node-routeros`) | Ada, belum diuji perangkat |
 | Baca `/system/resource` | API biner 8728 | Ada, dipakai health check |
-| Tambah/hapus address-list | REST | Ada, **digerbangi** `RECONSHIELD_ENABLE_ROUTER_WRITES` + rate-limit `RECONSHIELD_MAX_ROUTER_WRITES_PER_MINUTE` |
+| Tambah/hapus address-list | API biner 8728 | Ada, **digerbangi** `RECONSHIELD_ENABLE_ROUTER_WRITES` + rate-limit `RECONSHIELD_MAX_ROUTER_WRITES_PER_MINUTE` |
 
 **Pemisahan tanggung jawab:**
 

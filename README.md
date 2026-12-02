@@ -6,7 +6,7 @@ Next.js 16 administration dashboard for the final-year project **“Penerapan Al
 
 The web repository is intentionally separate from model training and privileged network operations:
 
-`MikroTik CHR → NetFlow/IPFIX → Python preprocessing → Random Forest API → mitigation decision → RouterOS REST API → database → ReconShield Web`
+`MikroTik hAP lite 6.48.6 → NetFlow/IPFIX → Python preprocessing → Random Forest API → mitigation decision → RouterOS binary API (8728) → database → ReconShield Web`
 
 - **Browser:** renders dashboards and submits administrator intent.
 - **Next.js:** App Router pages and server-side integration.

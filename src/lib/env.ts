@@ -14,6 +14,7 @@ export const env = {
   databaseUrl: () => read("DATABASE_URL"),
   pythonMlApiUrl: () => read("PYTHON_ML_API_URL"),
   mikrotikApiUrl: () => read("MIKROTIK_API_URL"),
+  mikrotikApiPort: () => read("MIKROTIK_API_PORT"),
   mikrotikUsername: () => read("MIKROTIK_USERNAME"),
   mikrotikPassword: () => read("MIKROTIK_PASSWORD"),
   /** Mock data is opt-out: it is used unless explicitly disabled. */

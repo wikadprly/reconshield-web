@@ -3,13 +3,15 @@ import "server-only";
 import { env } from "@/lib/env";
 import { basicAuthHeader, requestJson } from "@/lib/http";
 import { createRateLimiter, type RateLimiter } from "@/lib/rate-limit";
+import { addTarpitAddressBinary, removeTarpitAddressBinary } from "@/services/mikrotik-binary-service";
 
 /**
- * Server-only client for the MikroTik RouterOS REST API.
+ * Server-only RouterOS client. Reads still support the REST transport, while
+ * all address-list writes use the binary API (port 8728) so the same code works
+ * on the lab's RouterOS 6.48.6, which has no HTTP REST API.
  *
  * RouterOS is reached exclusively from the server. Credentials never leave this
- * module and must never be sent to, or read by, the browser. Only read
- * operations are implemented in the current (read-only) phase.
+ * module and must never be sent to, or read by, the browser.
  */
 export function isMikrotikConfigured(): boolean {
   return Boolean(env.mikrotikApiUrl() && env.mikrotikUsername() && env.mikrotikPassword());
@@ -83,8 +85,7 @@ export async function addTarpitAddress(
   if (!env.routerWritesEnabled()) {
     return { ok: false, detail: "Write path dinonaktifkan (RECONSHIELD_ENABLE_ROUTER_WRITES bukan \"true\")." };
   }
-  const baseUrl = env.mikrotikApiUrl();
-  if (!baseUrl) {
+  if (!env.mikrotikApiUrl()) {
     return { ok: false, detail: "RouterOS belum dikonfigurasi." };
   }
 
@@ -100,19 +101,19 @@ export async function addTarpitAddress(
     .filter(Boolean)
     .join(" ")
     .slice(0, 255);
-  const body: Record<string, string | number> = { list: addressList, address: ip, comment };
-  if (options.timeoutMinutes && options.timeoutMinutes > 0) {
-    body.timeout = `${options.timeoutMinutes}m`;
+
+  try {
+    await addTarpitAddressBinary(addressList, ip, {
+      timeoutMinutes: options.timeoutMinutes,
+      comment,
+    });
+    return { ok: true, detail: `IP ${ip} ditambahkan ke ${addressList}.` };
+  } catch (error) {
+    return {
+      ok: false,
+      detail: `RouterOS binary API gagal menambah ${ip}: ${error instanceof Error ? error.message : "unknown error"}`,
+    };
   }
-
-  await requestJson<unknown>(`${baseUrl.replace(/\/$/, "")}/rest/ip/firewall/address-list`, {
-    method: "POST",
-    headers: authHeaders(),
-    body,
-    timeoutMs: 5000,
-  });
-
-  return { ok: true, detail: `IP ${ip} ditambahkan ke ${addressList}.` };
 }
 
 /** Remove one address from an address-list. Same opt-in gate as adding. */
@@ -120,29 +121,23 @@ export async function removeTarpitAddress(addressList: string, ip: string): Prom
   if (!env.routerWritesEnabled()) {
     return { ok: false, detail: "Write path dinonaktifkan (RECONSHIELD_ENABLE_ROUTER_WRITES bukan \"true\")." };
   }
-  const baseUrl = env.mikrotikApiUrl();
-  if (!baseUrl) {
+  if (!env.mikrotikApiUrl()) {
     return { ok: false, detail: "RouterOS belum dikonfigurasi." };
   }
 
   const slot = acquireWriteSlot();
   if (!slot.ok) return slot;
 
-  const query = new URLSearchParams({ list: addressList, address: ip });
-  const existing = await requestJson<Array<{ ".id"?: string }>>(
-    `${baseUrl.replace(/\/$/, "")}/rest/ip/firewall/address-list?${query.toString()}`,
-    { headers: authHeaders(), timeoutMs: 5000 },
-  );
-  const rowId = existing.find((entry) => entry[".id"])?.[".id"];
-  if (!rowId) {
-    return { ok: false, detail: `IP ${ip} tidak ditemukan di ${addressList}.` };
+  try {
+    const removed = await removeTarpitAddressBinary(addressList, ip);
+    if (!removed) {
+      return { ok: false, detail: `IP ${ip} tidak ditemukan di ${addressList}.` };
+    }
+    return { ok: true, detail: `IP ${ip} dihapus dari ${addressList}.` };
+  } catch (error) {
+    return {
+      ok: false,
+      detail: `RouterOS binary API gagal menghapus ${ip}: ${error instanceof Error ? error.message : "unknown error"}`,
+    };
   }
-
-  await requestJson<unknown>(`${baseUrl.replace(/\/$/, "")}/rest/ip/firewall/address-list/${rowId}`, {
-    method: "DELETE",
-    headers: authHeaders(),
-    timeoutMs: 5000,
-  });
-
-  return { ok: true, detail: `IP ${ip} dihapus dari ${addressList}.` };
 }

@@ -47,7 +47,7 @@ There is no Figma tooling. This is a plain Next.js project.
   - `security-service.ts` - orchestration; returns `ApiResult<T>` with an honest `source` (`database` | `remote` | `mock`) and falls back to labeled mock data; owns the manual `applyTarpitForDetection` / `releaseTarpitIp`
   - `tarpit-worker.ts` - legacy background worker (Automatic → apply, Manual → approval); started only when `RECONSHIELD_ENABLE_LEGACY_WORKER="true"`. Automatic mitigation now belongs to `reconshield-ml/pipeline/responder.py`
   - `ml-service.ts` - read-only client for the Python ML API
-  - `mikrotik-service.ts` - MikroTik RouterOS REST client; reads plus the gated, rate-limited tarpit writes
+  - `mikrotik-service.ts` - MikroTik RouterOS client; reads plus gated, rate-limited tarpit writes over binary API port 8728 (REST fallback for v7 reads)
 - `src/app/api/` - route handlers (`tarpit` GET/POST, `tarpit/[ip]` DELETE/POST, `approvals/[id]` PATCH, `settings` GET/PUT, `health` readiness probe; reads only for the rest)
 - `prisma/schema.prisma`, `prisma.config.ts` - MariaDB/MySQL schema and Prisma 7 config
 - `src/generated/prisma/` - generated Prisma Client (gitignored; run `pnpm db:generate`)
@@ -86,9 +86,9 @@ There is no Figma tooling. This is a plain Next.js project.
   `src/services/mikrotik-service.ts`, then records the entry + audit entry
   (`tarpit.repo.ts`). `releaseTarpitIp` removes the address-list entry and marks
   it Released. Automatic execution is Python, not the web worker.
-  RouterOS `action=tarpit` via REST API remains the enforcement mechanism
-  (per proposal §6.2); the `init` migration is applied and `prisma/seed.mjs` has
-  been run.
+  RouterOS `action=tarpit` via the binary API on port 8728 is the enforcement
+  mechanism (the lab runs RouterOS 6.48.6, which has no HTTP REST API); the
+  `init` migration is applied and `prisma/seed.mjs` has been run.
 - Router writes stay gated by `RECONSHIELD_ENABLE_ROUTER_WRITES` and are
   rate-limited by `RECONSHIELD_MAX_ROUTER_WRITES_PER_MINUTE`
   (`src/lib/rate-limit.ts`). When the router is absent or writes are disabled the
