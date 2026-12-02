@@ -7,12 +7,12 @@ import { countDetections, findActivity, findDetectionById, findRecentDetections,
 import { findLatestModelMetrics } from "@/db/repositories/ml.repo";
 import { findMitigationPolicy, saveMitigationPolicy } from "@/db/repositories/policy.repo";
 import { findServiceStatuses } from "@/db/repositories/service.repo";
-import { applyTarpit, countActiveTarpitEntries, findActiveTarpitEntries, findTarpitEntryByIp, markTarpitReleased, markTarpitVerified } from "@/db/repositories/tarpit.repo";
+import { claimTarpitEntry, countActiveTarpitEntries, findActiveTarpitEntries, findTarpitEntryByIp, markTarpitApplied, markTarpitReleased, markTarpitVerified } from "@/db/repositories/tarpit.repo";
 import { auditEntries as mockAudit, detections as mockDetections, mitigationPolicy as mockPolicy, modelMetrics as mockMetrics, services as mockServices, tarpitEntries as mockTarpit } from "@/data/mock-security";
 import { env } from "@/lib/env";
 import { parsePolicyPayload } from "@/lib/policy";
 import { findRecentRouterSamples, insertRouterSample } from "@/db/repositories/router.repo";
-import { evaluateTarpitGuard } from "@/lib/tarpit-guard";
+import { evaluateTarpitGuard, parseProtectedNetworks } from "@/lib/tarpit-guard";
 import { assertOneOf, isIpAddress } from "@/lib/validation";
 import { fetchModelMetrics, isMlConfigured } from "@/services/ml-service";
 import { getSystemResourceBinary, isMikrotikBinaryConfigured, listTarpitAddressListBinary } from "@/services/mikrotik-binary-service";
@@ -352,18 +352,27 @@ export async function applyTarpitForDetection(input: {
   detectionId: string;
   reason?: string;
   viaApproval?: boolean;
+  source?: "auto" | "manual";
   actor?: { administrator: string; administratorId?: string };
 }): Promise<TarpitApplyOutcome> {
   if (!env.databaseUrl()) throw new Error("DATABASE_URL tidak dikonfigurasi.");
   const actor = input.actor ?? { administrator: LOCAL_ACTOR };
+  const source = input.source ?? "manual";
 
   const detection = await findDetectionById(input.detectionId);
   if (!detection) throw new Error(`Insiden ${input.detectionId} tidak ditemukan.`);
   if (!isIpAddress(detection.sourceIp)) throw new Error(`IP sumber tidak valid: ${detection.sourceIp}`);
 
   const existing = await findTarpitEntryByIp(detection.sourceIp);
-  if (existing && (existing.status === "Active" || existing.status === "Pending")) {
-    return { entry: existing, applied: existing.status === "Active", detail: "IP sudah berada dalam mitigasi tarpit (idempoten)." };
+  if (
+    existing &&
+    (existing.status === "Active" || existing.status === "Pending" || existing.status === "Verified")
+  ) {
+    return {
+      entry: existing,
+      applied: existing.status === "Active" || existing.status === "Verified",
+      detail: "IP sudah berada dalam mitigasi tarpit (idempoten).",
+    };
   }
 
   const policy = await findMitigationPolicy();
@@ -374,23 +383,45 @@ export async function applyTarpitForDetection(input: {
     confidenceThreshold: policy.confidenceThreshold,
     activeCount: await countActiveTarpitEntries(),
     maxActiveEntries: policy.maxActiveEntries,
+    sourceIp: detection.sourceIp,
+    protectedNetworks: parseProtectedNetworks(env.protectedNetworks()),
     viaApproval: input.viaApproval,
   });
   if (!guard.allowed) throw new Error(guard.reason);
 
-  const routerWrite = await addTarpitAddress(policy.addressList, detection.sourceIp);
-  const result = await applyTarpit({
+  const claim = await claimTarpitEntry({
     ip: detection.sourceIp,
     detectionId: detection.id,
     durationMinutes: policy.durationMinutes,
     addressList: policy.addressList,
-    status: routerWrite.ok ? "Active" : "Pending",
     actor,
     reason: input.reason,
+  });
+  if (!claim.claimed) {
+    return {
+      entry: claim.entry,
+      applied: claim.entry.status === "Active" || claim.entry.status === "Verified",
+      detail: "IP sudah diklaim penulis lain atau sudah berada dalam mitigasi tarpit (idempoten).",
+    };
+  }
+
+  const routerWrite = await addTarpitAddress(policy.addressList, detection.sourceIp, {
+    timeoutMinutes: policy.durationMinutes,
+    source,
+    detectionId: detection.id,
+    actor: actor.administrator,
+  });
+  if (!routerWrite.ok) {
+    return { entry: claim.entry, applied: false, detail: routerWrite.detail };
+  }
+
+  const entry = await markTarpitApplied({
+    ip: detection.sourceIp,
+    detectionId: detection.id,
+    actor,
     detail: routerWrite.detail,
   });
-
-  return { entry: result.entry, applied: routerWrite.ok, detail: routerWrite.detail };
+  return { entry, applied: true, detail: routerWrite.detail };
 }
 
 /**
@@ -424,10 +455,24 @@ export async function verifyTarpitIp(ip: string, actor: { administrator: string;
     return { ip, present: null, detail: "RouterOS belum dikonfigurasi; verifikasi tidak dapat dilakukan." };
   }
 
+  let addressList = "reconshield-tarpit-active";
+  if (env.databaseUrl()) {
+    const tracked = await findTarpitEntryByIp(ip);
+    if (tracked) {
+      addressList = tracked.addressList;
+    } else {
+      try {
+        addressList = (await findMitigationPolicy()).addressList;
+      } catch {
+        // Keep the default so verification can still report honestly.
+      }
+    }
+  }
+
   // Binary API first (RouterOS 6.48.6), REST as the fallback transport.
   const entries = isMikrotikBinaryConfigured()
-    ? await listTarpitAddressListBinary("reconshield-tarpit-active")
-    : await listTarpitAddressList("reconshield-tarpit-active");
+    ? await listTarpitAddressListBinary(addressList)
+    : await listTarpitAddressList(addressList);
   const present = entries.includes(ip);
 
   if (env.databaseUrl()) {

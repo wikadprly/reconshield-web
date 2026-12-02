@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { evaluateTarpitGuard, type TarpitGuardInput } from "@/lib/tarpit-guard";
+import { evaluateTarpitGuard, isProtectedIp, parseProtectedNetworks, type TarpitGuardInput } from "@/lib/tarpit-guard";
 
 function guard(overrides: Partial<TarpitGuardInput> = {}) {
   return evaluateTarpitGuard({
@@ -53,5 +53,31 @@ describe("evaluateTarpitGuard", () => {
     const result = guard({ activeCount: 50 });
     expect(result.allowed).toBe(false);
     if (!result.allowed) expect(result.reason).toMatch(/50\/50/);
+  });
+
+  it("never tarpits an IP inside a protected network", () => {
+    const result = guard({ sourceIp: "10.10.30.2", protectedNetworks: ["10.10.30.0/24"] });
+    expect(result.allowed).toBe(false);
+    if (!result.allowed) expect(result.reason).toMatch(/protected network/);
+  });
+
+  it("parses comma-separated protected networks and matches CIDRs", () => {
+    const networks = parseProtectedNetworks(" 10.10.30.2, 192.168.1.0/24, ");
+    expect(networks).toEqual(["10.10.30.2", "192.168.1.0/24"]);
+    expect(isProtectedIp("10.10.30.2", networks)).toBe(true);
+    expect(isProtectedIp("192.168.1.44", networks)).toBe(true);
+    expect(isProtectedIp("10.10.30.5", networks)).toBe(false);
+  });
+
+  it("allows an approved request from a non-protected IP below the threshold", () => {
+    expect(
+      guard({
+        mode: "Manual",
+        viaApproval: true,
+        confidence: 12,
+        sourceIp: "10.10.30.5",
+        protectedNetworks: ["10.10.30.2"],
+      }),
+    ).toEqual({ allowed: true });
   });
 });

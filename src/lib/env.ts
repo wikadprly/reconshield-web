@@ -27,12 +27,13 @@ export const env = {
     const parsed = Number(read("RECONSHIELD_MAX_ROUTER_WRITES_PER_MINUTE") ?? "5");
     return Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 30) : 5;
   },
+  /** CIDRs that must never be tarpitted (admin workstation, monitoring host). */
+  protectedNetworks: () => read("RECONSHIELD_PROTECTED_NETWORKS") ?? "",
   /**
-   * The background tarpit worker is opt-in. When enabled it polls detections and
-   * turns them into mitigations (Automatic) or approval requests (Manual),
-   * still subject to every guardrail and to `routerWritesEnabled`.
+   * A2 moves the automatic executor to `reconshield-ml/pipeline/responder.py`.
+   * The old web worker remains only as an explicit rollback switch.
    */
-  workerEnabled: () => read("RECONSHIELD_ENABLE_WORKER") === "true",
+  legacyWorkerEnabled: () => read("RECONSHIELD_ENABLE_LEGACY_WORKER") === "true",
   workerIntervalMs: () => {
     const parsed = Number(read("RECONSHIELD_WORKER_INTERVAL_MS") ?? "10000");
     if (!Number.isFinite(parsed) || parsed <= 0) return 10_000;

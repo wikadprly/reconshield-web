@@ -56,7 +56,10 @@ export async function runTarpitWorkerTick(limit = 25): Promise<WorkerTickSummary
 
   for (const detection of candidates) {
     const existing = await findTarpitEntryByIp(detection.sourceIp);
-    const alreadyMitigated = existing?.status === "Active" || existing?.status === "Pending";
+    const alreadyMitigated =
+      existing?.status === "Active" ||
+      existing?.status === "Pending" ||
+      existing?.status === "Verified";
 
     const decision = decideWorkerAction({
       mode: policy.mode,
@@ -93,6 +96,7 @@ export async function runTarpitWorkerTick(limit = 25): Promise<WorkerTickSummary
       const outcome = await applyTarpitForDetection({
         detectionId: detection.id,
         reason: "Eksekusi otomatis worker (mode Automatic).",
+        source: "auto",
       });
       if (outcome.applied) {
         summary.applied += 1;

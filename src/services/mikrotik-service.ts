@@ -70,7 +70,16 @@ export async function listTarpitAddressList(addressList: string): Promise<string
  * tarpits traffic (`action=tarpit`) must already exist on the device; this call
  * only manages list membership. Writes require RECONSHIELD_ENABLE_ROUTER_WRITES.
  */
-export async function addTarpitAddress(addressList: string, ip: string): Promise<{ ok: boolean; detail: string }> {
+export async function addTarpitAddress(
+  addressList: string,
+  ip: string,
+  options: {
+    timeoutMinutes?: number;
+    source?: "auto" | "manual";
+    detectionId?: string;
+    actor?: string;
+  } = {},
+): Promise<{ ok: boolean; detail: string }> {
   if (!env.routerWritesEnabled()) {
     return { ok: false, detail: "Write path dinonaktifkan (RECONSHIELD_ENABLE_ROUTER_WRITES bukan \"true\")." };
   }
@@ -82,10 +91,24 @@ export async function addTarpitAddress(addressList: string, ip: string): Promise
   const slot = acquireWriteSlot();
   if (!slot.ok) return slot;
 
+  const comment = [
+    "ReconShield tarpit",
+    `source=${options.source ?? "manual"}`,
+    `actor=${options.actor ?? "web"}`,
+    options.detectionId ? `detection=${options.detectionId}` : null,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .slice(0, 255);
+  const body: Record<string, string | number> = { list: addressList, address: ip, comment };
+  if (options.timeoutMinutes && options.timeoutMinutes > 0) {
+    body.timeout = `${options.timeoutMinutes}m`;
+  }
+
   await requestJson<unknown>(`${baseUrl.replace(/\/$/, "")}/rest/ip/firewall/address-list`, {
     method: "POST",
     headers: authHeaders(),
-    body: { list: addressList, address: ip, comment: "ReconShield dynamic tarpit" },
+    body,
     timeoutMs: 5000,
   });
 

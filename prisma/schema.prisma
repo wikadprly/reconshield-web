@@ -131,7 +131,7 @@ model User {
 /// Manual-mode approval request for a single detection.
 model Approval {
   id             String    @id @default(cuid())
-  detectionId    String
+  detectionId    String    @unique
   proposedAction String
   status         String    @default("pending")
   requestedAt    DateTime  @default(now())
@@ -143,7 +143,6 @@ model Approval {
   decidedBy User?     @relation("ApprovalDecision", fields: [decidedById], references: [id], onDelete: NoAction)
 
   @@index([status])
-  @@index([detectionId])
   @@index([decidedById])
   @@map("approvals")
 }

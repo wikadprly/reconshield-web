@@ -54,16 +54,42 @@ export async function createApproval(input: {
   proposedAction: string;
   reason?: string;
 }): Promise<ApprovalRequest> {
-  const row = await getPrisma().approval.create({
-    data: {
-      detectionId: input.detectionId,
-      proposedAction: input.proposedAction,
-      status: "pending",
-      reason: input.reason ?? null,
-    },
-    include: { detection: { select: { sourceIp: true, confidence: true, classification: true } } },
+  const prisma = getPrisma();
+  const include = {
+    detection: { select: { sourceIp: true, confidence: true, classification: true } },
+  } as const;
+  const existing = await prisma.approval.findFirst({
+    where: { detectionId: input.detectionId },
+    include,
   });
-  return toApproval(row);
+  if (existing) return toApproval(existing);
+
+  try {
+    const row = await prisma.approval.create({
+      data: {
+        detectionId: input.detectionId,
+        proposedAction: input.proposedAction,
+        status: "pending",
+        reason: input.reason ?? null,
+      },
+      include,
+    });
+    return toApproval(row);
+  } catch (error) {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      (error as { code?: string }).code === "P2002"
+    ) {
+      const raced = await prisma.approval.findFirst({
+        where: { detectionId: input.detectionId },
+        include,
+      });
+      if (raced) return toApproval(raced);
+    }
+    throw error;
+  }
 }
 
 /**

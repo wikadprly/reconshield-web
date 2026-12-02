@@ -52,7 +52,8 @@ Data flow: `route/Server Component → src/services/security-service.ts → src/
    RECONSHIELD_USE_MOCK_DATA="true"
    RECONSHIELD_ENABLE_ROUTER_WRITES="false"
    RECONSHIELD_MAX_ROUTER_WRITES_PER_MINUTE="5"
-   RECONSHIELD_ENABLE_WORKER="false"
+   RECONSHIELD_PROTECTED_NETWORKS="10.10.30.2"
+   RECONSHIELD_ENABLE_LEGACY_WORKER="false"
    RECONSHIELD_WORKER_INTERVAL_MS="10000"
    ```
 
@@ -89,33 +90,28 @@ pnpm db:migrate   # Create and apply a migration
 pnpm db:studio    # Open Prisma Studio
 ```
 
-## Dynamic Tarpit write path (A4)
+## Dynamic Tarpit write path (A2)
 
-The Dynamic Tarpit write path is implemented (decision **A20**, **Design A** — tarpit executed by RouterOS `action=tarpit` via REST API, per proposal §6.2). `applyTarpitForDetection` runs the guardrails in `src/lib/tarpit-guard.ts`, writes the address-list entry through `src/services/mikrotik-service.ts`, and records the entry + audit entry in one transaction (`tarpit.repo.ts`); `releaseTarpitIp` removes the address-list entry and marks the entry Released. `requestMitigationMode` and `requestIpRelease` are now functional wrappers rather than throwing stubs.
+Automatic mitigation is owned by the Python pipeline (`reconshield-ml/pipeline/responder.py`); the web app is the control plane plus the manual write path. Both sides use the same guard (`src/lib/tarpit-guard.ts` / `pipeline/responder.py`): classification, confidence, protected networks, active cap, source `auto`/`manual`, and idempotent `claim` before writing.
 
-Writes are gated by `RECONSHIELD_ENABLE_ROUTER_WRITES` and rate-limited by `RECONSHIELD_MAX_ROUTER_WRITES_PER_MINUTE` (`src/lib/rate-limit.ts`). When the router is absent or writes are disabled, the entry is stored as `Pending` with an honest detail — never claimed as applied.
+`applyTarpitForDetection` claims the IP in the database, writes the address-list entry through `src/services/mikrotik-service.ts` (`timeout` + `ReconShield tarpit source=manual ...` comment), then marks it applied. `releaseTarpitIp` removes the entry and marks it Released; `verifyTarpitIp` reads the real list name instead of a hardcode.
 
-Database state (verified 27 Okt 2026): the `init` migration (`20261016123221_init`) **has been applied** and `prisma/seed.mjs` **has been run** (9 detections, 5 tarpit entries, 2 model evaluations, 2 service statuses, 0 users).
+Writes are gated by `RECONSHIELD_ENABLE_ROUTER_WRITES` and rate-limited by `RECONSHIELD_MAX_ROUTER_WRITES_PER_MINUTE` (`src/lib/rate-limit.ts`). When the router is absent or writes are disabled, the entry stays `Pending` with an honest detail — never claimed as applied. `RECONSHIELD_PROTECTED_NETWORKS` is a comma-separated IP/CIDR allowlist.
 
-## Realtime + background mitigation worker (B2/B3, 13 Nov 2026)
+Database state: the `init` migration (`20261016123221_init`) and seed have been applied, and the approval-unique migration `20261202000000_approval_unique_detection` **has been applied** (verified 2 Des 2026: 2 approvals, 0 duplicates, unique `detectionId`, FK intact).
+
+## Realtime + legacy worker
 
 Views poll through `useApiResult(path, { refreshMs })` — Dashboard, Threat Logs,
 Active Tarpit, Approvals and the topbar notifications refresh every 5–10 s without a
 page reload. There is no SSE/WebSocket; polling is the agreed mechanism.
 
-Set `RECONSHIELD_ENABLE_WORKER="true"` to start the background worker
-(`src/services/tarpit-worker.ts`, launched from `src/instrumentation.ts`). Each tick
-looks for `Reconnaissance` detections still `Pending`, at/above the policy threshold,
-with no approval yet:
-
-- **mode Automatic** → `applyTarpitForDetection` (guardrail + rate limit still apply);
-- **mode Manual** → creates a pending approval, which the Approval Center picks up.
-
-It is idempotent: a detection that already has an approval is never re-queued, and a
-source IP already under tarpit has its detection marked `TARPIT` instead of being
-written twice. The router gate (`RECONSHIELD_ENABLE_ROUTER_WRITES`) and the per-minute
-write limit still apply, so a disabled router yields an honest `Pending` entry.
-`RECONSHIELD_WORKER_INTERVAL_MS` (default 10000, clamped 2000–300000) sets the cadence.
+Automatic tarpit execution now belongs to the Python pipeline; the old web worker is
+**legacy and off by default**. Set `RECONSHIELD_ENABLE_LEGACY_WORKER="true"` only as a
+rollback to start `src/services/tarpit-worker.ts` from `src/instrumentation.ts`.
+`RECONSHIELD_WORKER_INTERVAL_MS` (default 10000, clamped 2000–300000) sets its cadence.
+The legacy worker still obeys the shared guard, approval uniqueness, router gate, and
+per-minute write limit.
 
 ## Security
 

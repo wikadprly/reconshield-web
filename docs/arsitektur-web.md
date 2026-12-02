@@ -1,19 +1,19 @@
 # Arsitektur & Perkembangan Web ReconShield
 
-> **Terakhir diperbarui:** 13 November 2026 (implementasi write path A4)
+> **Terakhir diperbarui:** 2 Desember 2026 (migrasi eksekutor A2)
 > **Tujuan dokumen:** menjadi patokan tunggal untuk pengerjaan web — apa yang sudah ada, dari mana asalnya di proposal, dan bagaimana web terhubung ke `reconshield-ml` serta MikroTik.
 
 ---
 
 ## 1. Ringkasan dalam satu paragraf
 
-Web ReconShield adalah **dashboard admin** untuk insiden reconnaissance. Ia **tidak** melakukan inferensi sendiri: klasifikasi datang dari pipeline Python (`reconshield-ml`), hasilnya dibaca web dari database MySQL, lalu admin memutuskan mitigasi (otomatis/manual). **Write path A4 sudah diimplementasikan**: web mengeksekusi tarpit ke RouterOS (address-list `action=tarpit`, Design A / keputusan A20) melalui gerbang + rate-limit + guardrail, lalu mencatat entri dan audit dalam satu transaksi. Uji nyata di perangkat hAP lite 6.48.6 masih terpisah.
+Web ReconShield adalah **dashboard admin** untuk insiden reconnaissance. Ia **tidak** melakukan inferensi sendiri: klasifikasi datang dari pipeline Python (`reconshield-ml`), hasilnya dibaca web dari database MySQL, lalu admin memutuskan mitigasi. **Eksekutor otomatis adalah Python (A2)**: `pipeline/responder.py` menulis tarpit ke RouterOS melalui guard + rate-limit + claim DB, sedangkan web tetap menjadi control plane dan pemilik aksi **manual** (approval/tarpit/release/verify). Kedua penulis memakai guard, protected networks, unique approval, audit, dan verifikasi yang sama. Uji nyata di perangkat hAP lite 6.48.6 masih terpisah.
 
 ```
-MikroTik (NetFlow)  →  reconshield-ml (RF)  →  MySQL  →  reconshield-web  →  Admin
-                                                     ↑                         ↓
-                                                     └── audit / policy ────────┘
-                    web ── guardrail + gate + rate-limit ──→ RouterOS API ──→ address-list / action=tarpit
+MikroTik (NetFlow)  →  reconshield-ml (RF + responder)  →  MySQL  →  reconshield-web  →  Admin
+                                      │                        ↑                         │
+                                      └── auto write ──────────┘                         │
+                    web manual ── guard + gate + rate-limit ──→ RouterOS API ──→ address-list / action=tarpit
 ```
 
 ---
@@ -22,7 +22,7 @@ MikroTik (NetFlow)  →  reconshield-ml (RF)  →  MySQL  →  reconshield-web  
 
 | Butir proposal (§6.2) | Wujud di web | Status |
 |---|---|---|
-| 6. Keputusan otomatis → mitigasi | `services/tarpit-worker.ts` (+ `src/instrumentation.ts`): Automatic → tarpit, Manual → approval; opt-in `RECONSHIELD_ENABLE_WORKER` | Selesai (uji lab menyusul) |
+| 6. Keputusan otomatis → mitigasi | `reconshield-ml/pipeline/responder.py`: Automatic → tarpit, Manual → approval; web `tarpit-worker.ts` legacy off by default | Kode selesai (uji lab menyusul) |
 | 7–8. Generate aturan Dynamic Tarpit + RouterOS REST | `mikrotik-service.ts` (add/remove address-list) + guardrail `tarpit-guard.ts` + rate-limit `rate-limit.ts`, gerbang `RECONSHIELD_ENABLE_ROUTER_WRITES` | Kode selesai, uji perangkat belum |
 | 9. Catat log insiden ke database | `detections`, `evidence`, `audit_entries` | Selesai |
 | 10. Web dashboard monitoring | `/dashboard`, `/threat-logs`, `/active-tarpit`, `/approvals`, `/ml-performance`, `/settings` | Selesai (polling 5–10 dtk, B2) |
@@ -133,7 +133,7 @@ Panduan langkah demi langkah: `docs/handoff-mikrotik.md`.
 5. **Tarpit bukan pembakar CPU.** Klaim aman: menurunkan laju dan efisiensi reconnaissance.
 6. **Selisih testbed (A19).** Proposal: CHR + RouterOS v7; lab: hAP lite + 6.48.6.
 7. **Realtime = polling.** Sejak 13 Nov (B2) view hidup memakai `useApiResult(path, { refreshMs })` (5–10 dtk) — belum SSE/WebSocket.
-8. **Worker mitigasi otomatis = opt-in.** Sejak 13 Nov (B3) `services/tarpit-worker.ts` dipulai dari `src/instrumentation.ts` hanya bila `RECONSHIELD_ENABLE_WORKER="true"`; tetap tunduk pada guardrail + `RECONSHIELD_ENABLE_ROUTER_WRITES` + batas tulis/menit. Mode Manual membuat approval, bukan mengeksekusi.
+8. **Eksekutor otomatis = Python (A2).** `reconshield-ml/pipeline/responder.py` mengeksekusi otomatis; web `services/tarpit-worker.ts` hanya legacy dan off by default (`RECONSHIELD_ENABLE_LEGACY_WORKER="true"` untuk rollback). Keduanya tunduk pada guardrail + `RECONSHIELD_ENABLE_ROUTER_WRITES` + batas tulis/menit + protected networks. Mode Manual membuat approval, bukan mengeksekusi otomatis.
 
 ---
 
@@ -157,7 +157,7 @@ Panduan langkah demi langkah: `docs/handoff-mikrotik.md`.
 | 1 | Uji `action=tarpit` + gerbang write (BB-D9) | bagian MikroTik |
 | 2 | BB-N (Nmap/Hping3) + A9 (angka efektivitas) | bagian MikroTik |
 | 3 | ~~Pipeline ML menulis `evidence`~~ ✅ 13 Nov — `pipeline/detect.py` | ML |
-| 4 | ~~Loop otomatis: worker detection `Pending` + auto mode~~ ✅ 13 Nov — `services/tarpit-worker.ts` (B3) | web |
+| 4 | ~~Loop otomatis: worker detection `Pending` + auto mode~~ ✅ 2 Des — pindah ke `reconshield-ml/pipeline/responder.py` (A2); worker web legacy | Python |
 | 5 | ~~Realtime polling~~ ✅ 13 Nov — `useApiResult` `refreshMs` (B2); SSE/alert masih opsi | web |
 | 6 | Auth/token admin (opsional, setelah bimbingan) | web |
 
@@ -169,7 +169,7 @@ Panduan langkah demi langkah: `docs/handoff-mikrotik.md`.
 # MySQL harus hidup (Laragon)
 corepack pnpm dev
 corepack pnpm lint      # tsc --noEmit
-corepack pnpm test      # vitest run (36 test: policy, validasi, label, format, rate-limit, tarpit-guard)
+corepack pnpm test      # vitest run (47 test: policy, validasi, label, format, rate-limit, tarpit-guard)
 corepack pnpm build
 corepack pnpm db:generate
 corepack pnpm db:migrate

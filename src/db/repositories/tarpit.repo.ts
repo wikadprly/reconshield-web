@@ -1,5 +1,7 @@
 import "server-only";
 
+import { randomUUID } from "node:crypto";
+
 import { getPrisma } from "@/db/prisma";
 import { assertOneOf } from "@/lib/validation";
 import type { TarpitEntry, TarpitStatus } from "@/types/security";
@@ -38,7 +40,7 @@ function toTarpit(row: TarpitRow): TarpitEntry {
 
 export async function findActiveTarpitEntries(): Promise<TarpitEntry[]> {
   const rows = await getPrisma().tarpitEntry.findMany({
-    where: { status: { in: ["Active", "Pending"] } },
+    where: { status: { in: ["Active", "Pending", "Verified"] } },
     orderBy: { detectedAt: "desc" },
   });
   return rows.map(toTarpit);
@@ -59,7 +61,7 @@ export async function findTarpitEntryByIp(ip: string): Promise<TarpitEntry | nul
 
 /** Global count of address-list entries still under mitigation. */
 export async function countActiveTarpitEntries(): Promise<number> {
-  return getPrisma().tarpitEntry.count({ where: { status: { in: ["Active", "Pending"] } } });
+  return getPrisma().tarpitEntry.count({ where: { status: { in: ["Active", "Pending", "Verified"] } } });
 }
 
 export interface ApplyTarpitInput {
@@ -81,6 +83,139 @@ export interface ApplyTarpitResult {
   created: boolean;
 }
 
+export interface ClaimTarpitInput {
+  ip: string;
+  detectionId?: string;
+  durationMinutes: number;
+  addressList: string;
+  actor: { administrator: string; administratorId?: string };
+  reason?: string;
+}
+
+export interface ClaimTarpitResult {
+  entry: TarpitEntry;
+  /** True when this caller owns the router write for the IP. */
+  claimed: boolean;
+}
+
+/**
+ * Atomically claim the right to write an IP to RouterOS. The row is stored as
+ * Pending before the router call; a concurrent writer sees no change because the
+ * `ON DUPLICATE KEY UPDATE` keeps Active/Pending rows untouched. Released or
+ * Expired rows may be reused for a new mitigation.
+ */
+export async function claimTarpitEntry(input: ClaimTarpitInput): Promise<ClaimTarpitResult> {
+  const prisma = getPrisma();
+
+  return prisma.$transaction(async (tx) => {
+    const before = await tx.tarpitEntry.findUnique({ where: { ip: input.ip } });
+    const at = new Date();
+    const expiresAt = new Date(at.getTime() + input.durationMinutes * 60_000);
+    const duration = `${input.durationMinutes} menit`;
+    const id = `tarpit-${randomUUID()}`;
+
+    const affected = await tx.$executeRaw`
+      INSERT INTO tarpit_entries
+        (id, ip, \`detectedAt\`, duration, \`durationMinutes\`, \`expiresAt\`, \`addressList\`, status, \`createdAt\`, \`updatedAt\`, \`detectionId\`)
+      VALUES
+        (${id}, ${input.ip}, ${at}, ${duration}, ${input.durationMinutes}, ${expiresAt}, ${input.addressList}, 'Pending', ${at}, ${at}, ${input.detectionId ?? null})
+      ON DUPLICATE KEY UPDATE
+        id = IF(status IN ('Active', 'Pending', 'Verified'), id, VALUES(id)),
+        \`detectedAt\` = IF(status IN ('Active', 'Pending', 'Verified'), \`detectedAt\`, VALUES(\`detectedAt\`)),
+        duration = IF(status IN ('Active', 'Pending', 'Verified'), duration, VALUES(duration)),
+        \`durationMinutes\` = IF(status IN ('Active', 'Pending', 'Verified'), \`durationMinutes\`, VALUES(\`durationMinutes\`)),
+        \`expiresAt\` = IF(status IN ('Active', 'Pending', 'Verified'), \`expiresAt\`, VALUES(\`expiresAt\`)),
+        \`addressList\` = IF(status IN ('Active', 'Pending', 'Verified'), \`addressList\`, VALUES(\`addressList\`)),
+        \`releasedAt\` = IF(status IN ('Active', 'Pending', 'Verified'), \`releasedAt\`, NULL),
+        \`verifiedAt\` = IF(status IN ('Active', 'Pending', 'Verified'), \`verifiedAt\`, NULL),
+        \`detectionId\` = IF(status IN ('Active', 'Pending', 'Verified'), \`detectionId\`, VALUES(\`detectionId\`)),
+        \`updatedAt\` = IF(status IN ('Active', 'Pending', 'Verified'), \`updatedAt\`, VALUES(\`updatedAt\`)),
+        status = IF(status IN ('Active', 'Pending', 'Verified'), status, VALUES(status))
+    `;
+
+    const saved = await tx.tarpitEntry.findUniqueOrThrow({ where: { ip: input.ip } });
+    const claimed = affected > 0;
+
+    if (claimed) {
+      await tx.auditEntry.create({
+        data: {
+          timestamp: at,
+          administrator: input.actor.administrator,
+          administratorId: input.actor.administratorId ?? null,
+          previousMode: before?.status ?? "none",
+          newMode: "Pending",
+          action: "tarpit_apply",
+          target: input.ip,
+          reason: input.reason ?? "Klaim eksekusi tarpit; menunggu konfirmasi RouterOS.",
+        },
+      });
+    }
+
+    if (input.detectionId) {
+      await tx.detection.update({
+        where: { id: input.detectionId },
+        data: {
+          action: "TARPIT",
+          status: saved.status === "Active" || saved.status === "Verified" ? "Active" : "Review",
+        },
+      });
+    }
+
+    return { entry: toTarpit(saved), claimed };
+  });
+}
+
+export interface MarkTarpitAppliedInput {
+  ip: string;
+  detectionId?: string;
+  actor: { administrator: string; administratorId?: string };
+  detail?: string;
+}
+
+/** Record a successful RouterOS write; no-op when an admin released it mid-flight. */
+export async function markTarpitApplied(input: MarkTarpitAppliedInput): Promise<TarpitEntry> {
+  const prisma = getPrisma();
+
+  return prisma.$transaction(async (tx) => {
+    const current = await tx.tarpitEntry.findUnique({ where: { ip: input.ip } });
+    if (!current) throw new Error(`IP ${input.ip} tidak ada di daftar tarpit.`);
+    if (current.status === "Released" || current.status === "Expired") {
+      return toTarpit(current);
+    }
+
+    const at = new Date();
+    const updated = await tx.tarpitEntry.update({
+      where: { ip: input.ip },
+      data: {
+        status: current.status === "Verified" ? "Verified" : "Active",
+        verifiedAt: at,
+      },
+    });
+
+    await tx.auditEntry.create({
+      data: {
+        timestamp: at,
+        administrator: input.actor.administrator,
+        administratorId: input.actor.administratorId ?? null,
+        previousMode: current.status,
+        newMode: updated.status,
+        action: "tarpit_verify",
+        target: input.ip,
+        reason: input.detail ?? "RouterOS mengonfirmasi entry address-list.",
+      },
+    });
+
+    if (input.detectionId) {
+      await tx.detection.update({
+        where: { id: input.detectionId },
+        data: { action: "TARPIT", status: "Active" },
+      });
+    }
+
+    return toTarpit(updated);
+  });
+}
+
 /**
  * Record a Dynamic Tarpit intent or confirmed application and its audit entry in
  * one transaction. Router-side changes are done by the caller (the database must
@@ -93,7 +228,10 @@ export async function applyTarpit(input: ApplyTarpitInput): Promise<ApplyTarpitR
   return prisma.$transaction(async (tx) => {
     const current = await tx.tarpitEntry.findUnique({ where: { ip: input.ip } });
 
-    if (current && (current.status === "Active" || current.status === "Pending")) {
+    if (
+      current &&
+      (current.status === "Active" || current.status === "Pending" || current.status === "Verified")
+    ) {
       return { entry: toTarpit(current), created: false };
     }
 
