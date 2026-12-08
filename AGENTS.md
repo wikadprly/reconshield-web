@@ -104,6 +104,12 @@ There is no Figma tooling. This is a plain Next.js project.
   (5–10 s). Keep that pattern for new live views rather than adding SSE.
 - Validate all external input with `src/lib/validation.ts` and show backend
   mitigation status rather than assuming success on the frontend.
+- Authentication: `src/middleware.ts` redirects unauthenticated console visits to
+  `/login`; session tokens are verified with `src/lib/session.ts`. Every write API
+  route calls `requireAdminSession()` (`src/lib/require-session.ts`) and passes the
+  returned `actor` to the service layer so `audit_entries` record the real
+  administrator instead of the old `"admin lokal"` placeholder. Read APIs stay public
+  by design. Never place `AUTH_SECRET` or admin credentials in `NEXT_PUBLIC_*`.
 
 ## Code Quality
 

@@ -15,11 +15,13 @@
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate dev",
     "db:seed": "node --env-file=.env prisma/seed.mjs",
+    "db:seed:admin": "node --env-file=.env prisma/seed-admin.mjs",
     "db:studio": "prisma studio"
   },
   "dependencies": {
     "@prisma/adapter-mariadb": "7.10.0",
     "@prisma/client": "7.10.0",
+    "bcryptjs": "^3.0.3",
     "dotenv": "^18.0.7",
     "lucide-react": "^0.468.0",
     "mariadb": "3.4.5",

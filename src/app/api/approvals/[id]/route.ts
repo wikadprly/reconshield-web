@@ -1,9 +1,12 @@
+import { requireAdminSession } from "@/lib/require-session";
 import { decideApprovalRequest } from "@/services/security-service";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const guard = await requireAdminSession();
+  if (guard instanceof Response) return guard;
   let body: { decision?: unknown; reason?: unknown };
   try {
     body = await request.json();
@@ -21,6 +24,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
       id,
       body.decision,
       typeof body.reason === "string" ? body.reason.slice(0, 200) : undefined,
+      guard.actor,
     );
     return Response.json({
       data: outcome.approval,

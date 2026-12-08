@@ -116,3 +116,33 @@ per-minute write limit.
 ## Security
 
 Never add MikroTik credentials, API secrets, or privileged router commands to `NEXT_PUBLIC_*` variables or Client Components. All backend calls belong in `src/services/security-service.ts`, which is server-only.
+
+## Admin authentication
+
+The console is protected by a stateless signed session (HMAC-SHA256 over a compact
+token, `src/lib/session.ts`) so there is no extra dependency and the same verifier runs
+in middleware and route handlers.
+
+- `GET /login` — sign-in form (public).
+- `POST /api/auth/login` — bcrypt check against `users`, sets an `HttpOnly`,
+  `SameSite=Lax` cookie; 5 attempts/minute per IP.
+- `POST /api/auth/logout` — clears the cookie.
+- `GET /api/auth/session` — returns `{ username, role }` or `null`.
+- `POST /api/auth/change-password` — verifies the current password, re-hashes the
+  new one (min 10 chars), and ends the current session. The form opens as a pop-up
+  from the account menu (top-right) → **Ganti password**. Re-running
+  `pnpm db:seed:admin` overwrites the password with `RECONSHIELD_ADMIN_PASSWORD`
+  from `.env`.
+
+Console pages redirect to `/login?next=...` without a valid session. Read APIs stay
+public (lab decision); every write API (`POST /api/tarpit`, `DELETE /api/tarpit/[ip]`,
+`PATCH /api/approvals/[id]`, `PUT /api/settings`) rejects unauthenticated calls with
+401 and records the real administrator in `audit_entries`. Session lifetime is
+`AUTH_SESSION_TTL_HOURS` (default 48).
+
+Create the account once (set `AUTH_SECRET`, `RECONSHIELD_ADMIN_USERNAME`, and
+`RECONSHIELD_ADMIN_PASSWORD` in `.env` first):
+
+```bash
+pnpm db:seed:admin
+```

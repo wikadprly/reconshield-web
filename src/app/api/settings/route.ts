@@ -1,3 +1,4 @@
+import { requireAdminSession } from "@/lib/require-session";
 import { getMitigationPolicy, updateMitigationPolicy } from "@/services/security-service";
 
 export const dynamic = "force-dynamic";
@@ -13,6 +14,8 @@ export async function GET() {
 }
 
 export async function PUT(request: Request) {
+  const guard = await requireAdminSession();
+  if (guard instanceof Response) return guard;
   let payload: unknown;
   try {
     payload = await request.json();
@@ -21,7 +24,7 @@ export async function PUT(request: Request) {
   }
 
   try {
-    const policy = await updateMitigationPolicy(payload);
+    const policy = await updateMitigationPolicy(payload, guard.actor);
     return Response.json({ data: policy });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Kebijakan tidak valid.";

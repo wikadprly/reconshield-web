@@ -1,4 +1,5 @@
 import { serviceError } from "@/lib/api-route";
+import { requireAdminSession } from "@/lib/require-session";
 import { applyTarpitForDetection, getTarpitEntries } from "@/services/security-service";
 
 export const dynamic = "force-dynamic";
@@ -18,6 +19,8 @@ export async function GET() {
  * router confirmed the change or the entry is only pending.
  */
 export async function POST(request: Request) {
+  const guard = await requireAdminSession();
+  if (guard instanceof Response) return guard;
   let body: { detectionId?: unknown; reason?: unknown };
   try {
     body = await request.json();
@@ -33,6 +36,7 @@ export async function POST(request: Request) {
     const outcome = await applyTarpitForDetection({
       detectionId: body.detectionId.trim(),
       reason: typeof body.reason === "string" ? body.reason.slice(0, 200) : undefined,
+      actor: guard.actor,
     });
     return Response.json({ data: outcome.entry, applied: outcome.applied, detail: outcome.detail });
   } catch (error) {
